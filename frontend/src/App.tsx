@@ -1,401 +1,248 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import './App.css';
 import TradingDashboardChart from './components/Chart/TradingDashboardChart';
-import ReplayControls from './components/Controls/ReplayControls';
-import MarketInfo from './components/Dashboard/MarketInfo';
-import IndicatorPanel, { indicators } from './components/Dashboard/IndicatorPanel';
+import IndicatorPanel from './components/Dashboard/IndicatorPanel';
 import TradingLevelsPanel from './components/Dashboard/TradingLevelsPanel';
 import NewsPanel from './components/Dashboard/NewsPanel';
-import StrategyDevelopment from './components/Dashboard/StrategyDevelopment';
-import ReplayInterface from './components/Replay/ReplayInterface';
-
-interface CandleData {
-  timestamp: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume?: number;
-}
-
-interface IndicatorData {
-  name: string;
-  data: Array<{ timestamp: number; value: number }>;
-  color: string;
-  type: 'line' | 'histogram';
-  overlay: boolean; // Whether indicator should be overlaid on main chart
-}
-
-interface IndicatorParameters {
-  [indicatorName: string]: any;
-}
+import Sidebar from './components/Layout/Sidebar';
+import Header from './components/Layout/Header';
+import AuthPage from './components/Auth/AuthPage';
+import { motion, AnimatePresence } from 'framer-motion';
+import { fetchCandles, fetchIndicators, executeTrade as apiExecuteTrade,
+         type Candle, type Indicators, type User } from './services/api';
+import { 
+  ChevronLeft, 
+  ChevronRight, 
+  Terminal,
+  Cpu,
+  Lock,
+  Globe,
+  Activity
+} from 'lucide-react';
+import Watchlist from './components/Dashboard/Watchlist';
 
 function App() {
   const [symbol, setSymbol] = useState('GBP_JPY');
   const [timeframe, setTimeframe] = useState('M15');
-  const [activeIndicators, setActiveIndicators] = useState<string[]>([]);
-  const [indicatorParameters, setIndicatorParameters] = useState<IndicatorParameters>({});
-  const [indicatorOverlays, setIndicatorOverlays] = useState<Record<string, boolean>>({});
-  const [chartData, setChartData] = useState<CandleData[]>([]);
-  const [indicators, setIndicators] = useState<IndicatorData[]>([]);
-  const [activeView, setActiveView] = useState('trading'); // 'trading', 'strategy', or 'replay'
-  const [indicatorUpdateTrigger, setIndicatorUpdateTrigger] = useState(0);
+  const [activeIndicators] = useState<string[]>([]);
+  const [chartData, setChartData] = useState<Candle[]>([]);
+  const [indicators, setIndicators] = useState<Indicators | null>(null);
+  const [activeView, setActiveView] = useState('trading');
+  const [leftPanelOpen, setLeftPanelOpen] = useState(true);
+  const [rightPanelOpen, setRightPanelOpen] = useState(true);
+  const [bottomPanelOpen, setBottomPanelOpen] = useState(false);
+  const [isTerminalReady, setIsTerminalReady] = useState(false);
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [user, setUser] = useState<User | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  const symbols = [
-    'GBP_JPY', 'EUR_USD', 'USD_JPY', 'GBP_USD', 
-    'EUR_GBP', 'USD_CHF', 'AUD_USD', 'USD_CAD'
-  ];
-
-  const timeframes = [
-    { value: 'M1', label: '1 Minute' },
-    { value: 'M5', label: '5 Minutes' },
-    { value: 'M15', label: '15 Minutes' },
-    { value: 'H1', label: '1 Hour' },
-    { value: 'H4', label: '4 Hours' },
-    { value: 'D1', label: '1 Day' }
-  ];
-
-  // Fetch chart data
+  // Check for stored user on mount
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const response = await fetch(`/api/candles/${symbol}/${timeframe}?limit=1000`);
-        if (response.ok) {
-          const data = await response.json();
-          if (data && data.data && Array.isArray(data.data)) {
-          setChartData(data.data || []);
-          } else {
-            console.warn('No real data available');
-            setChartData([]);
-          }
-        }
-      } catch (error) {
-        console.error('Error fetching chart data:', error);
-        setChartData([]);
-      }
-    };
+    const savedUser = localStorage.getItem('quantbot_user');
+    if (savedUser) {
+      setUser(JSON.parse(savedUser));
+    }
+  }, []);
 
-    fetchData();
-  }, [symbol, timeframe]);
-
-  // Fetch indicators data
-  useEffect(() => {
-    const fetchIndicators = async () => {
-      if (activeIndicators.length === 0) {
-        setIndicators([]);
-        return;
-      }
-
-      try {
-        const indicatorList = activeIndicators.join(',');
-        
-        // Build parameters object for active indicators
-        const parameters: { [key: string]: any } = {};
-        activeIndicators.forEach(indicatorName => {
-          if (indicatorParameters[indicatorName]) {
-            parameters[indicatorName] = indicatorParameters[indicatorName];
-          }
-        });
-
-        // Convert parameters to JSON string for URL
-        const parametersJson = Object.keys(parameters).length > 0 ? JSON.stringify(parameters) : null;
-        const paramsUrl = parametersJson ? `&parameters=${encodeURIComponent(parametersJson)}` : '';
-        
-        console.log(`Fetching indicators: ${indicatorList} with params:`, parameters);
-        
-        const response = await fetch(
-          `/api/indicators/${symbol}/${timeframe}?indicators=${indicatorList}${paramsUrl}`
-        );
-        
-        if (response.ok) {
-          const data = await response.json();
-          if (data.success && data.data.indicators) {
-            // Transform indicator data for frontend plotting - simplified approach like Replay Mode
-            const transformedIndicators = Object.entries(data.data.indicators)
-              .map(([name, indicatorData]: [string, any]): IndicatorData | null => {
-                if (indicatorData.error) {
-                  console.warn(`Indicator ${name} has error:`, indicatorData.error);
-                  return null; // Skip indicators with errors
-                }
-
-                // Get indicator definition to determine overlay property
-                const baseIndicatorName = name.split('_')[0];
-                const indicatorDefinition = indicators.find(ind => ind.name === baseIndicatorName);
-                const overlay = indicatorOverlays[name] ?? indicatorDefinition?.overlay ?? true;
-
-                // Simplified processing - handle all indicators uniformly
-                let indicatorValues: Array<{ timestamp: number; value: number }> = [];
-                
-                if (indicatorData.values) {
-                  // Standard single-value indicators
-                  indicatorValues = indicatorData.values.map((value: number, index: number) => ({
-                    timestamp: index,
-                    value: value
-                  })).filter((point: any) => 
-                    point.value !== null && 
-                    !isNaN(point.value) && 
-                    point.value !== 0 // Filter out zero values that indicate no calculation yet
-                  );
-                } else if (indicatorData.upper && indicatorData.middle && indicatorData.lower) {
-                  // Bollinger Bands - use upper band as main indicator
-                  indicatorValues = indicatorData.upper.map((value: number, index: number) => ({
-                    timestamp: index,
-                    value: value
-                  })).filter((point: any) => 
-                    point.value !== null && 
-                    !isNaN(point.value) && 
-                    point.value !== 0
-                  );
-                } else if (indicatorData.macd_line) {
-                  // MACD - use MACD line as main indicator
-                  indicatorValues = indicatorData.macd_line.map((value: number, index: number) => ({
-                    timestamp: index,
-                    value: value
-                  })).filter((point: any) => 
-                    point.value !== null && 
-                    !isNaN(point.value) && 
-                    point.value !== 0
-                  );
-                } else if (indicatorData.k_values) {
-                  // Stochastic - use K values
-                  indicatorValues = indicatorData.k_values.map((value: number, index: number) => ({
-                    timestamp: index,
-                    value: value
-                  })).filter((point: any) => 
-                    point.value !== null && 
-                    !isNaN(point.value) && 
-                    point.value !== 0
-                  );
-                }
-
-                if (indicatorValues.length === 0) {
-                  console.warn(`No valid values for indicator ${name}`);
-                  return null;
-                }
-
-                console.log(`Indicator ${name}: ${indicatorValues.length} valid values, sample:`, indicatorValues.slice(0, 3));
-
-                return {
-                  name: name,
-                  data: indicatorValues,
-                  color: getIndicatorColor(baseIndicatorName),
-                  type: 'line',
-                  overlay: overlay
-                };
-            })
-              .filter((indicator): indicator is IndicatorData => indicator !== null);
-          
-            setIndicators(transformedIndicators);
-            console.log(`Trading Dashboard: Processed ${transformedIndicators.length} indicators`);
-          }
-        }
-      } catch (error) {
-        console.error('Error fetching indicators:', error);
-        setIndicators([]);
-      }
-    };
-
-    fetchIndicators();
-  }, [activeIndicators, symbol, timeframe, indicatorParameters, indicatorOverlays, indicatorUpdateTrigger]);
-
-  const getIndicatorColor = (name: string): string => {
-    const colors: { [key: string]: string } = {
-      'SMA': '#3b82f6',
-      'EMA': '#10b981',
-      'RSI': '#f97316',
-      'STOCHASTIC': '#ec4899',
-      'BOLLINGER_BANDS': '#6366f1',
-      'MACD': '#8b5cf6',
-      'CCI': '#8b5cf6',
-      'WILLIAMS_R': '#f97316',
-      'MOMENTUM': '#ec4899',
-      'ROC': '#06b6d4',
-      'ATR': '#84cc16',
-      'PARABOLIC_SAR': '#ef4444',
-      'ICHIMOKU': '#06b6d4',
-      'OBV': '#84cc16',
-      'VWAP': '#f97316',
-      'SESSION_LEVELS': '#8b5cf6',
-      'PIVOT_POINTS': '#06b6d4'
-    };
-    return colors[name.toUpperCase()] || '#6b7280';
+  const handleAuthSuccess = (userData: User) => {
+    setUser(userData);
+    localStorage.setItem('quantbot_user', JSON.stringify(userData));
+    addNotification(`Welcome back, ${userData.username}!`);
   };
 
+  const handleLogout = () => {
+    setUser(null);
+    localStorage.removeItem('quantbot_user');
+    addNotification('Logged out successfully');
+  };
 
+  const symbols = ['GBP_JPY', 'EUR_USD', 'USD_JPY', 'GBP_USD', 'EUR_GBP', 'USD_CHF', 'AUD_USD', 'USD_CAD'];
+  const timeframes = [
+    { value: 'M1', label: '1m' }, { value: 'M5', label: '5m' },
+    { value: 'M15', label: '15m' }, { value: 'H1', label: '1h' },
+    { value: 'H4', label: '4h' }, { value: 'D1', label: '1d' }
+  ];
 
-  // Enhanced indicator toggles with parameter support
-  const handleIndicatorToggle = (indicatorName: string, enabled: boolean, parameters?: any, overlay?: boolean) => {
-    if (enabled) {
-      // Check if indicator is already active (for updates)
-      const isAlreadyActive = activeIndicators.includes(indicatorName);
-      
-      if (!isAlreadyActive) {
-        // Add new indicator
-      setActiveIndicators(prev => [...prev, indicatorName]);
-      }
-      
-      if (parameters) {
-        setIndicatorParameters(prev => ({
-          ...prev,
-          [indicatorName]: parameters
-        }));
-      }
-      if (overlay !== undefined) {
-        setIndicatorOverlays(prev => ({
-          ...prev,
-          [indicatorName]: overlay
-        }));
-      }
-      
-      // If indicator is already active and we're updating it, trigger a re-fetch
-      if (isAlreadyActive) {
-        setIndicatorUpdateTrigger(prev => prev + 1);
-      }
+  const addNotification = (msg: string) => {
+    const id = Date.now();
+    setNotifications(prev => [{ id, msg }, ...prev].slice(0, 5));
+    setTimeout(() => setNotifications(prev => prev.filter(n => n.id !== id)), 5000);
+  };
+
+  const handleInitialize = () => {
+    if (!user) {
+      setAuthModalOpen(true);
+      addNotification("Access Denied: Authentication Required");
     } else {
-      setActiveIndicators(prev => prev.filter(name => name !== indicatorName));
-      setIndicatorParameters(prev => {
-        const newParams = { ...prev };
-        delete newParams[indicatorName];
-        return newParams;
-      });
-      setIndicatorOverlays(prev => {
-        const newOverlays = { ...prev };
-        delete newOverlays[indicatorName];
-        return newOverlays;
-      });
+      setIsTerminalReady(true);
     }
   };
 
+  const loadMarketData = useCallback(async () => {
+    try {
+      const [candles, inds] = await Promise.all([
+        fetchCandles(symbol, timeframe),
+        fetchIndicators(symbol, timeframe)
+      ]);
+      setChartData(candles);
+      setIndicators(inds);
+    } catch (err) {
+      console.error('Market data fetch failed:', err);
+    }
+  }, [symbol, timeframe]);
 
+  // Initial load and polling
+  useEffect(() => {
+    loadMarketData();
+    const interval = setInterval(loadMarketData, 5000); // Poll every 5s
+    return () => clearInterval(interval);
+  }, [loadMarketData]);
 
-  return (
-    <div className="min-h-screen bg-gray-50">
-      <div className="bg-white shadow-sm border-b border-gray-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between items-center py-4">
-            <div className="flex items-center space-x-8">
-              <h1 className="text-2xl font-bold text-gray-900">TrimurtiFX</h1>
-              
-              {/* View Toggle */}
-              <div className="flex space-x-1 bg-gray-100 rounded-lg p-1">
-                <button
-                  onClick={() => setActiveView('trading')}
-                  className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
-                    activeView === 'trading'
-                      ? 'bg-white text-gray-900 shadow-sm'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  Trading Dashboard
-                </button>
-                <button
-                  onClick={() => setActiveView('strategy')}
-                  className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
-                    activeView === 'strategy'
-                      ? 'bg-white text-gray-900 shadow-sm'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  Strategy Development
-                </button>
-                <button
-                  onClick={() => setActiveView('replay')}
-                  className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
-                    activeView === 'replay'
-                      ? 'bg-white text-gray-900 shadow-sm'
-                      : 'text-gray-600 hover:text-gray-900'
-                  }`}
-                >
-                  Replay Mode
-                </button>
-              </div>
-            </div>
+  const executeTrade = async (type: 'buy' | 'sell') => {
+    try {
+      const price = chartData.length > 0 ? chartData[chartData.length - 1].close : 0;
+      const result = await apiExecuteTrade(symbol, type, 0.1, price);
+      if (result.success) {
+        addNotification(`Order Filled: ${type.toUpperCase()} ${symbol} @ ${price.toFixed(5)}`);
+        setBottomPanelOpen(true);
+      } else {
+        addNotification(`Order Failed: ${result.message}`);
+      }
+    } catch (error) {
+      console.error('Trade execution failed:', error);
+    }
+  };
 
-            {/* Symbol and Timeframe Selectors */}
-            {activeView === 'trading' && (
-              <div className="flex items-center space-x-4">
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">Symbol</label>
-                  <select
-                    value={symbol}
-                    onChange={(e) => setSymbol(e.target.value)}
-                    className="text-sm border border-gray-300 rounded-md px-3 py-1"
-                  >
-                    {symbols.map(s => (
-                      <option key={s} value={s}>{s}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-gray-700 mb-1">Timeframe</label>
-                  <select
-                    value={timeframe}
-                    onChange={(e) => setTimeframe(e.target.value)}
-                    className="text-sm border border-gray-300 rounded-md px-3 py-1"
-                  >
-                    {timeframes.map(tf => (
-                      <option key={tf.value} value={tf.value}>{tf.label}</option>
-                    ))}
-                  </select>
+  const renderTradingView = () => (
+    <div className="flex flex-1 overflow-hidden relative h-full bg-[#f8fafc]">
+      {/* Background Ambient Glows */}
+      <div className="absolute top-0 left-0 w-full h-full overflow-hidden pointer-events-none">
+        <div className="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] bg-blue-600/10 blur-[120px] rounded-full animate-pulse-slow" />
+        <div className="absolute bottom-[-20%] right-[-10%] w-[50%] h-[50%] bg-indigo-600/10 blur-[120px] rounded-full animate-pulse-slow" />
+      </div>
+
+      <div className="flex flex-1 overflow-hidden p-4 pb-28 gap-4 relative z-10">
+        {/* LEFT PANEL */}
+        <AnimatePresence>
+          {leftPanelOpen && (
+            <motion.div 
+              initial={{ x: -20, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              className="w-[380px] h-full shrink-0"
+            >
+              <div className="h-full premium-card flex flex-col overflow-hidden bg-white border-slate-100 shadow-sm">
+                <div className="flex-1 overflow-y-auto p-6 scrollbar-hide">
+                  <Watchlist currentSymbol={symbol} onSelectSymbol={setSymbol} symbols={symbols} />
                 </div>
               </div>
-            )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* CENTER - CHART */}
+        <div className="flex-1 h-full min-w-0">
+          <div className="h-full premium-card overflow-hidden bg-white border-slate-100 shadow-sm flex flex-col relative">
+            <TradingDashboardChart 
+              symbol={symbol} 
+              timeframe={timeframe} 
+              data={chartData} 
+              indicators={indicators} 
+              showLevels={true}
+            />
           </div>
         </div>
+
+        {/* RIGHT PANEL */}
+        <AnimatePresence>
+          {rightPanelOpen && (
+            <motion.div 
+              initial={{ x: 20, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              className="w-[380px] h-full shrink-0"
+            >
+              <div className="h-full premium-card flex flex-col overflow-hidden bg-white border-slate-100 shadow-sm">
+                <div className="flex-1 overflow-y-auto custom-scrollbar space-y-8">
+                  <TradingLevelsPanel symbol={symbol} timeframe={timeframe} />
+                  <NewsPanel symbol={symbol} />
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        {activeView === 'trading' ? (
-          // Trading Dashboard View
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-            {/* Left Sidebar - Controls */}
-            <div className="lg:col-span-1 space-y-6">
-              {/* Market Info */}
-              <MarketInfo symbol={symbol} timeframe={timeframe} />
-
-              {/* Indicator Panel */}
-              <IndicatorPanel
-                onIndicatorToggle={handleIndicatorToggle}
-                activeIndicators={activeIndicators}
-              />
+      {/* BOTTOM HUD */}
+      <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-4">
+        <motion.div 
+          initial={{ y: 50, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          className="bg-white/90 border border-slate-200 rounded-[32px] h-20 flex items-center px-8 gap-8 shadow-2xl shadow-slate-200/50 backdrop-blur-3xl min-w-[650px]"
+        >
+          <div className="flex gap-4">
+            <button onClick={() => executeTrade('buy')} className="px-8 py-2.5 rounded-xl font-bold text-[11px] uppercase tracking-[0.2em] bg-blue-600 text-white hover:bg-blue-500 shadow-lg shadow-blue-600/20 transition-all">Buy Long</button>
+            <button onClick={() => executeTrade('sell')} className="px-8 py-2.5 rounded-xl font-bold text-[11px] uppercase tracking-[0.2em] bg-rose-50 border border-rose-100 text-rose-600 hover:bg-rose-100 transition-all">Sell Short</button>
+          </div>
+          
+          <div className="h-10 w-[1px] bg-slate-200" />
+          
+          <div className="flex gap-10">
+            <div className="flex flex-col">
+              <span className="text-[9px] text-slate-400 font-black uppercase tracking-[0.2em]">Lot</span>
+              <span className="text-sm font-bold font-mono text-slate-900">0.10</span>
             </div>
-
-            {/* Main Chart Area */}
-            <div className="lg:col-span-2 space-y-4">
-              {/* Price Chart */}
-              <div className="bg-white p-4 rounded-lg shadow-md border border-gray-200">
-                <TradingDashboardChart
-                  data={chartData}
-                  indicators={indicators}
-                  timeframe={timeframe}
-                  symbol={symbol}
-                  showLevels={true}
-                />
-              </div>
-              
-
-            </div>
-
-            {/* Right Sidebar - Workflow and News */}
-            <div className="lg:col-span-1 space-y-6">
-              {/* Levels Panel */}
-              <TradingLevelsPanel
-                symbol={symbol}
-                timeframe={timeframe}
-              />
-
-              {/* News Panel */}
-              <NewsPanel symbol={symbol} />
+            <div className="flex flex-col">
+              <span className="text-[9px] text-slate-400 font-black uppercase tracking-[0.2em]">Margin</span>
+              <span className="text-sm font-bold font-mono text-blue-600">1:500</span>
             </div>
           </div>
-        ) : activeView === 'strategy' ? (
-          // Strategy Development View
-          <StrategyDevelopment />
-        ) : (
-          // Replay Mode View
-          <ReplayInterface instrument={symbol} />
-        )}
+
+          <button onClick={() => setBottomPanelOpen(!bottomPanelOpen)} className="ml-auto p-3 bg-slate-50 border border-slate-200 rounded-2xl text-slate-400 hover:text-blue-600 hover:bg-white transition-all shadow-sm">
+            <Terminal className="w-5 h-5" />
+          </button>
+        </motion.div>
       </div>
+    </div>
+  );
+
+  if (!user) {
+    return <AuthPage onAuthSuccess={handleAuthSuccess} />;
+  }
+
+  return (
+    <div className="flex bg-[#f8fafc] h-screen overflow-hidden text-slate-900">
+      <Sidebar 
+        activeView={activeView} 
+        setActiveView={setActiveView}
+        onLogout={handleLogout}
+        leftPanelOpen={leftPanelOpen}
+        setLeftPanelOpen={setLeftPanelOpen}
+        rightPanelOpen={rightPanelOpen}
+        setRightPanelOpen={setRightPanelOpen}
+      />
+      
+      <main className="flex-1 flex flex-col h-screen overflow-hidden relative">
+        <Header 
+          symbol={symbol} setSymbol={setSymbol} 
+          timeframe={timeframe} setTimeframe={setTimeframe}
+          symbols={symbols} timeframes={timeframes}
+          user={user} onLogout={handleLogout}
+        />
+        <div className="flex-1 overflow-hidden">{renderTradingView()}</div>
+      </main>
+
+      <AnimatePresence>
+        {notifications.map(n => (
+          <motion.div
+            key={n.id}
+            initial={{ opacity: 0, x: 20 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 20 }}
+            className="fixed top-20 right-6 z-50 bg-blue-600/90 backdrop-blur-md px-6 py-3 rounded-full border border-white/20 text-xs font-bold uppercase tracking-widest shadow-2xl shadow-blue-600/20"
+          >
+            {n.msg}
+          </motion.div>
+        ))}
+      </AnimatePresence>
     </div>
   );
 }
